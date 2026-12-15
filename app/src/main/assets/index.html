@@ -139,7 +139,8 @@ body[data-mode=ai] #ask.only.ai{display:block}
       </label>
       <div class="row"><button id="set-list">모델 목록 새로고침</button><span id="set-model-now" class="muted"></span></div>
       <div class="muted">"자동"을 고르면 구글이 새 모델을 낼 때마다 앱을 열 때 가장 최신 모델로 바뀌어요. Pro는 더 똑똑하지만 답이 느리고 무료 사용량이 적어요. 번역은 속도를 위해 항상 Flash를 써요.</div>
-      <div class="row"><button id="set-test">연결 테스트</button><span id="set-test-r" class="muted"></span></div>
+      <div class="row"><button id="set-test">연결 테스트</button></div>
+      <div id="set-test-r" class="muted" style="white-space:pre-wrap;overflow-wrap:anywhere"></div>
     </div>
     <div style="display:grid;gap:12px;align-content:start">
       <div><b>버전</b> <span id="ver"></span></div>
@@ -236,7 +237,11 @@ function route(kind, text) {
 
 /* ---------- Gemini ---------- */
 const API = 'https://generativelanguage.googleapis.com/v1beta/';
-class AiError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+class AiError extends Error { constructor(code, msg, detail) { super(msg); this.code = code; this.detail = detail || ''; } }
+/* 무료 사용량이 막힌 모델은 12시간 동안 건너뛰어요 */
+const BLOCK_MS = 12 * 3600 * 1000;
+const isBlocked = m => S.blocked && S.blocked[m] && Date.now() - S.blocked[m] < BLOCK_MS;
+function block(m) { S.blocked = Object.assign({}, S.blocked, {[m]: Date.now()}); save(); }
 
 /* 모델 목록을 받아서 계열(flash/pro)별 가장 최신 모델을 골라요 */
 let modelList = null;
@@ -257,13 +262,19 @@ async function listModels(force) {
   return modelList;
 }
 const gver = n => { const m = n.match(/gemini-(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
+function ranked(names, re) {
+  return names.filter(n => !/latest/.test(n) && re.test(n))
+    .sort((a, b) => gver(b) - gver(a) || a.includes('preview') - b.includes('preview') || a.length - b.length);
+}
+/* 계열별 후보 순서: 최신 → 예전, 막힌 모델은 빼요. Flash가 다 막히면 Flash-Lite로 내려가요 */
 function newest(names, fam) {
-  const c = names.filter(n => !/latest/.test(n) && (fam === 'pro' ? /-pro\b/.test(n) : /-flash\b/.test(n) && !/lite/.test(n)));
-  c.sort((a, b) => gver(b) - gver(a) || a.includes('preview') - b.includes('preview') || a.length - b.length);
-  return c[0];
+  const flash = ranked(names, /-flash\b(?!.*lite)/), lite = ranked(names, /-flash-lite\b/), pro = ranked(names, /-pro\b/);
+  const order = fam === 'pro' ? pro.concat(flash, lite) : flash.concat(lite);
+  return order.find(m => !isBlocked(m));
 }
 async function modelFor(choice) {
   if (!choice.startsWith('auto:')) return choice;
+  if (resolved[choice] && isBlocked(resolved[choice])) delete resolved[choice];
   if (resolved[choice]) return resolved[choice];
   try {
     const m = newest(await listModels(), choice.slice(5));
@@ -273,7 +284,7 @@ async function modelFor(choice) {
 }
 
 /* contents: [{role:'user'|'model', text}] */
-async function gem(contents, system, {onText, signal, choice = S.model, retried = 0, noThink} = {}) {
+async function gem(contents, system, {onText, signal, choice = S.model, retried = 0, hops = 0, noThink} = {}) {
   if (!S.key) throw new AiError('nokey', '설정(⚙)에서 Gemini API 키를 넣어 주세요.');
   const model = await modelFor(choice);
   if (noThink === undefined) noThink = !/pro/.test(model);   // Flash는 생각 단계를 꺼서 빠르게 답해요
@@ -289,7 +300,7 @@ async function gem(contents, system, {onText, signal, choice = S.model, retried 
   });
   if (!r.ok) {
     let msg = ''; try { msg = (await r.json()).error.message || ''; } catch (e) {}
-    if (r.status === 400 && noThink && /think/i.test(msg)) return gem(contents, system, {onText, signal, choice, retried, noThink: false});
+    if (r.status === 400 && noThink && /think/i.test(msg)) return gem(contents, system, {onText, signal, choice, retried, hops, noThink: false});
     if (r.status === 404 && !retried) {
       // 모델이 없어졌어요: 목록을 새로 받아서 최신 모델로 다시 시도해요
       modelList = null; delete resolved[choice];
@@ -297,12 +308,28 @@ async function gem(contents, system, {onText, signal, choice = S.model, retried 
       const next = choice.startsWith('auto:') ? choice : 'auto:flash';
       if (next !== choice && choice === S.model) { S.model = next; note(model + ' 모델이 없어서 최신 Flash 자동으로 바꿨어요'); }
       save();
-      return gem(contents, system, {onText, signal, choice: next, retried: 1});
+      return gem(contents, system, {onText, signal, choice: next, retried: 1, hops});
     }
     if (r.status === 400 && /api key/i.test(msg)) throw new AiError('badkey', 'API 키가 올바르지 않아요. 설정에서 확인해 주세요.');
     if (r.status === 403) throw new AiError('badkey', 'API 키에 권한이 없어요. 설정에서 확인해 주세요.');
-    if (r.status === 429) throw new AiError('rate', '요청이 많아요. 잠시 후 다시 시도해 주세요.');
-    throw new AiError(r.status, '답을 받지 못했어요 (' + r.status + ')');
+    if (r.status === 429) {
+      const wait = (msg.match(/retry in ([\d.]+)s/i) || [])[1];
+      const perMinute = /per ?minute|PerMinute/i.test(msg) && !/limit: ?0\b/.test(msg);
+      if (!perMinute && hops < 4) {
+        // 이 모델의 무료 사용량이 없거나(한도 0) 오늘 한도를 다 썼어요: 다른 모델로 바로 다시 시도해요
+        block(model); delete resolved[choice];
+        const next = choice.startsWith('auto:') ? choice : 'auto:flash';
+        const m2 = await modelFor(next);
+        if (m2 && m2 !== model && !isBlocked(m2)) {
+          note(model + ' 사용량이 막혀서 ' + m2 + '(으)로 바꿨어요', 5000);
+          return gem(contents, system, {onText, signal, choice: next, retried, hops: hops + 1});
+        }
+      }
+      throw new AiError('rate', perMinute
+        ? '1분 사용 한도를 넘었어요. ' + (wait ? Math.ceil(+wait) + '초 뒤' : '잠시 후') + ' 다시 시도해 주세요.'
+        : '이 API 키로 쓸 수 있는 무료 사용량이 없어요. 아래 Google 메시지를 확인해 주세요.', msg);
+    }
+    throw new AiError(r.status, '답을 받지 못했어요 (' + r.status + ')', msg);
   }
   const reader = r.body.getReader(), dec = new TextDecoder();
   let buf = '', text = '';
@@ -523,7 +550,9 @@ $('#set-test').addEventListener('click', async () => {
     const used = await modelFor(S.model);
     showNow();
     r.textContent = '✓ ' + used + ': ' + t;
-  } catch (e) { r.textContent = e instanceof AiError ? e.message : '인터넷 연결을 확인해 주세요.'; }
+  } catch (e) {
+    r.textContent = e instanceof AiError ? e.message + (e.detail ? '\n[Google] ' + e.detail.slice(0, 400) : '') : '인터넷 연결을 확인해 주세요.';
+  }
 });
 window.hudBack = () => {
   if ($('#settings').classList.contains('on')) { closeSettings(); return true; }
