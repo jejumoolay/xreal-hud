@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AR 글라스 HUD</title>
+<style>
+:root{color-scheme:dark;--hud:#39ff88;--fs:1;--dim:rgba(255,255,255,.42)}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:#000;color:var(--hud);font:16px/1.5 "Noto Sans KR","Noto Sans CJK KR",system-ui,sans-serif;overflow:hidden;word-break:keep-all;overflow-wrap:break-word;-webkit-tap-highlight-color:transparent;user-select:none}
+button,select,input,textarea{font:inherit;color:inherit}
+#app{height:100dvh;display:grid;grid-template-rows:auto 1fr auto;padding:clamp(10px,2.5vh,24px) clamp(14px,4vw,56px)}
+.top{display:flex;align-items:center;gap:14px;font-size:calc(15px * var(--fs));opacity:.85}
+.top .mode{font-weight:700}
+.top .sp{flex:1}
+.dot{width:10px;height:10px;border-radius:50%;border:2px solid var(--hud);opacity:.5}
+.dot.on{background:var(--hud);opacity:1;animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.35}}
+@media(prefers-reduced-motion:reduce){.dot.on{animation:none}}
+main{position:relative;overflow:hidden}
+.view{position:absolute;inset:0;display:none;flex-direction:column;justify-content:center;gap:2vh}
+.view.on{display:flex}
+.q{font-size:calc(18px * var(--fs));color:var(--dim);max-width:60ch}
+.q:empty{display:none}
+.a{font-size:calc(30px * var(--fs));font-weight:500;line-height:1.35;max-width:32ch;white-space:pre-wrap}
+.hint{font-size:calc(17px * var(--fs));color:var(--dim)}
+#tr-list{display:flex;flex-direction:column;gap:2.2vh;justify-content:flex-end;height:100%;padding-bottom:1vh}
+.cap .o{font-size:calc(16px * var(--fs));color:var(--dim)}
+.cap .t{font-size:calc(30px * var(--fs));font-weight:500;line-height:1.3}
+.cap.old{opacity:.45}
+.cap.old .t{font-size:calc(22px * var(--fs))}
+#tr-live{font-size:calc(17px * var(--fs));color:var(--dim);min-height:1.5em}
+#v-tp{justify-content:flex-start}
+#tp-box{flex:1;overflow:hidden;position:relative;-webkit-mask-image:linear-gradient(transparent,#000 12%,#000 80%,transparent);mask-image:linear-gradient(transparent,#000 12%,#000 80%,transparent)}
+#tp-text{font-size:calc(34px * var(--fs));font-weight:500;line-height:1.55;padding:30vh 0 60vh;max-width:30ch;margin:0 auto}
+#tp-text span{transition:opacity .2s}
+#tp-text span.done{opacity:.3}
+#tp-text span.cur{text-decoration:underline;text-underline-offset:6px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding-top:10px;transition:opacity .4s}
+body.idle .bar{opacity:.12}
+.bar button,.bar select{min-height:44px;min-width:44px;padding:0 12px;background:#0b0b0b;border:1px solid rgba(255,255,255,.22);border-radius:22px;cursor:pointer;color:#e8e8e8}
+.bar button[aria-pressed=true]{border-color:var(--hud);color:var(--hud)}
+.bar .sep{flex:1}
+#mic{min-width:64px;font-weight:700;border-color:var(--hud);color:var(--hud)}
+#mic.on{background:var(--hud);color:#000}
+#ask{flex:1 1 200px;min-height:44px;padding:0 16px;font-size:16px;background:#0b0b0b;border:1px solid rgba(255,255,255,.22);border-radius:22px;color:#e8e8e8;user-select:text}
+:focus-visible{outline:2px solid var(--hud);outline-offset:2px}
+.only{display:none}
+body[data-mode=ai] .only.ai,body[data-mode=tr] .only.tr,body[data-mode=tp] .only.tp{display:inline-flex}
+body[data-mode=ai] #ask.only.ai{display:block}
+#note{position:fixed;left:50%;top:14px;transform:translateX(-50%);background:#111;border:1px solid #444;color:#eee;padding:8px 16px;border-radius:20px;font-size:14px;display:none;max-width:90vw;z-index:9}
+#note.on{display:block}
+#upd{position:fixed;right:16px;top:12px;display:none;gap:8px;align-items:center;background:#111;border:1px solid var(--hud);color:#eee;padding:6px 6px 6px 14px;border-radius:22px;font-size:14px;z-index:8}
+#upd.on{display:flex}
+#upd button{min-height:36px;padding:0 14px;border-radius:18px;border:0;background:var(--hud);color:#000;font-weight:700}
+.sheet{position:fixed;inset:0;background:#000;display:none;flex-direction:column;gap:12px;padding:20px clamp(16px,5vw,60px);z-index:7;color:#eee;overflow:auto;user-select:text}
+.sheet.on{display:flex}
+.sheet h2{margin:0;font-size:20px}
+.sheet textarea{flex:1;min-height:40vh;background:#0b0b0b;border:1px solid #333;border-radius:12px;padding:14px;font-size:17px;line-height:1.6;resize:none}
+.sheet input[type=text],.sheet input[type=password]{width:100%;min-height:44px;background:#0b0b0b;border:1px solid #333;border-radius:10px;padding:0 12px;font-size:16px}
+.sheet label{display:grid;gap:6px;font-size:15px}
+.sheet .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.sheet button{min-height:44px;padding:0 18px;border-radius:22px;border:1px solid #444;background:#111;cursor:pointer}
+.sheet button.pri{border-color:var(--hud);color:var(--hud)}
+.sheet small,.sheet .muted{color:#8a8a8a;font-size:14px}
+.sheet a{color:var(--hud)}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+</style>
+</head>
+<body data-mode="ai">
+<div id="app">
+  <header class="top">
+    <span class="dot" id="dot"></span>
+    <span class="mode" id="mlabel">AI 비서</span>
+    <span id="state" class="hint" style="font-size:inherit"></span>
+    <span class="sp"></span>
+    <span id="clock"></span>
+  </header>
+
+  <main>
+    <section class="view on" id="v-ai">
+      <div class="q" id="ai-q"></div>
+      <div class="a" id="ai-a">무엇이든 물어보세요.</div>
+      <div class="hint" id="ai-h">마이크 버튼을 누르고 말하면, 말을 멈출 때 바로 답해요.</div>
+    </section>
+    <section class="view" id="v-tr">
+      <div id="tr-list"><div class="hint">마이크를 켜면 들리는 말을 실시간 번역 자막으로 보여줘요.<br>"듣기" 버튼으로 내 말(한국어)과 상대 말(외국어)을 바꿔요.</div></div>
+      <div id="tr-live"></div>
+    </section>
+    <section class="view" id="v-tp">
+      <div id="tp-box"><div id="tp-text"></div></div>
+    </section>
+  </main>
+
+  <nav class="bar" aria-label="조작">
+    <button data-m="ai" aria-pressed="true">비서</button>
+    <button data-m="tr" aria-pressed="false">번역</button>
+    <button data-m="tp" aria-pressed="false">프롬프터</button>
+    <button id="mic" aria-label="마이크">🎙 켜기</button>
+    <input id="ask" class="only ai" placeholder="또는 직접 입력하고 Enter" enterkeyhint="send" autocomplete="off">
+    <select id="lang" class="only tr" aria-label="번역 언어"></select>
+    <button id="hear" class="only tr" aria-label="듣는 언어"></button>
+    <button id="clr" class="only tr">지우기</button>
+    <button id="tp-back" class="only tp" aria-label="뒤로">◀</button>
+    <button id="tp-fwd" class="only tp" aria-label="앞으로">▶</button>
+    <button id="tp-auto" class="only tp" aria-pressed="false">자동</button>
+    <button id="tp-edit" class="only tp">원고</button>
+    <span class="sep"></span>
+    <button id="smaller" aria-label="글자 작게">A−</button>
+    <button id="bigger" aria-label="글자 크게">A+</button>
+    <button id="color" aria-label="글자 색">색</button>
+    <button id="gear" aria-label="설정">⚙</button>
+  </nav>
+</div>
+
+<div id="editor" class="sheet" role="dialog" aria-label="원고 편집">
+  <div class="row"><h2>발표 원고</h2><small>붙여넣거나 직접 쓰세요. 이 폰에만 저장돼요.</small></div>
+  <textarea id="tp-src"></textarea>
+  <div class="row">
+    <label style="display:flex;align-items:center;gap:8px">자동 스크롤 속도 <input id="tp-speed" type="range" min="10" max="120" value="40"></label>
+    <span style="flex:1"></span>
+    <button id="ed-cancel">취소</button>
+    <button id="ed-save" class="pri">저장하고 시작</button>
+  </div>
+</div>
+
+<div id="settings" class="sheet" role="dialog" aria-label="설정">
+  <div class="row"><h2>설정</h2><span style="flex:1"></span><button id="set-close" class="pri">닫기</button></div>
+  <div class="grid2">
+    <div style="display:grid;gap:12px;align-content:start">
+      <label>Gemini API 키
+        <input id="set-key" type="password" placeholder="AIza…" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="muted">Google AI Studio에서 무료로 받을 수 있어요. 키는 이 폰에만 저장돼요.<br>
+        <a href="https://aistudio.google.com/apikey" id="key-link">aistudio.google.com/apikey 열기</a></div>
+      <label>모델
+        <input id="set-model" type="text" spellcheck="false">
+      </label>
+      <div class="muted">기본값을 그대로 두면 돼요. 모델이 없어지면 앱이 쓸 수 있는 Flash 모델을 자동으로 찾아요.</div>
+      <div class="row"><button id="set-test">연결 테스트</button><span id="set-test-r" class="muted"></span></div>
+    </div>
+    <div style="display:grid;gap:12px;align-content:start">
+      <div><b>버전</b> <span id="ver"></span></div>
+      <div class="row"><button id="set-upd">업데이트 확인</button><span id="set-upd-r" class="muted"></span></div>
+      <div class="muted">새 버전은 GitHub에 올라오면 앱을 열 때 알려줘요. "업데이트"를 누르면 브라우저에서 APK가 내려받아지고, 열어서 설치하면 돼요.</div>
+      <div class="muted">아래 버튼 줄은 5초 동안 손대지 않으면 흐려지고, 화면을 누르면 다시 보여요. 블루투스 키보드나 리모컨이 있으면 스페이스=마이크, 1·2·3=모드 전환이에요.</div>
+    </div>
+  </div>
+</div>
+
+<div id="upd" role="status"><span id="upd-t"></span><button id="upd-go">업데이트</button></div>
+<div id="note" role="status"></div>
+
+<script>
+{
+const $ = s => document.querySelector(s);
+const REPO = 'jejumoolay/xreal-hud';
+const DEFAULT_MODEL = 'gemini-2.5-flash';
+const COLORS = ['#39ff88', '#f2f2f2', '#ffe14d', '#5ee7ff'];
+const LANGS = [
+  ['영어', 'en-US', '한↔영'], ['일본어', 'ja-JP', '한↔일'], ['중국어(간체)', 'zh-CN', '한↔중'],
+  ['스페인어', 'es-ES', '한↔스페인'], ['프랑스어', 'fr-FR', '한↔프랑스'], ['독일어', 'de-DE', '한↔독일'],
+  ['베트남어', 'vi-VN', '한↔베트남'], ['태국어', 'th-TH', '한↔태국']
+];
+const SAMPLE_SCRIPT = '(예시 원고) 안녕하세요, 오늘 발표를 맡은 사람입니다. 오늘은 스마트 글라스로 일하는 방식이 어떻게 바뀌는지 이야기해 보겠습니다. 첫째, 화면을 보지 않고도 필요한 정보를 바로 볼 수 있습니다. 둘째, 외국어로 대화할 때 자막이 눈앞에 뜹니다. 셋째, 지금처럼 원고를 보면서도 청중과 눈을 맞출 수 있습니다. 감사합니다.';
+let S = {mode: 'ai', fs: 1, color: 0, lang: '영어', hearForeign: false, script: SAMPLE_SCRIPT, speed: 40, key: '', model: DEFAULT_MODEL};
+try { Object.assign(S, JSON.parse(localStorage.getItem('xhud') || '{}')); } catch (e) {}
+const save = () => { try { localStorage.setItem('xhud', JSON.stringify(S)); } catch (e) {} };
+
+const N = window.Native || null;
+let listening = false;
+const LABEL = {ai: 'AI 비서', tr: '번역 자막', tp: '텔레프롬프터'};
+
+/* ---------- 공통 ---------- */
+let noteT;
+function note(msg, ms = 3500) {
+  const n = $('#note'); n.textContent = msg; n.classList.add('on');
+  clearTimeout(noteT); noteT = setTimeout(() => n.classList.remove('on'), ms);
+}
+function applyLook() {
+  document.documentElement.style.setProperty('--fs', S.fs);
+  document.documentElement.style.setProperty('--hud', COLORS[S.color % COLORS.length]);
+}
+function tick() {
+  const d = new Date();
+  $('#clock').textContent = d.toLocaleDateString('ko-KR', {month: 'numeric', day: 'numeric', weekday: 'short'}) + '  ' +
+    d.toLocaleTimeString('ko-KR', {hour: '2-digit', minute: '2-digit', hour12: false});
+}
+function setListening(on, why) {
+  listening = on;
+  $('#dot').classList.toggle('on', on);
+  const m = $('#mic'); m.classList.toggle('on', on); m.textContent = on ? '■ 끄기' : '🎙 켜기';
+  $('#state').textContent = on ? '듣는 중' : (why || '');
+}
+function setMode(m) {
+  if (listening) stopMic();
+  S.mode = m; save();
+  document.body.dataset.mode = m;
+  $('#mlabel').textContent = LABEL[m];
+  document.querySelectorAll('[data-m]').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === m));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + m));
+  if (m === 'tp') tpRender();
+  if (m !== 'tp') tpAuto(false);
+}
+const langInfo = () => LANGS.find(l => l[0] === S.lang) || LANGS[0];
+
+/* ---------- 마이크 (안드로이드 음성 인식) ---------- */
+function startMic() {
+  if (!N) { note('음성 입력은 앱에서만 작동해요'); return; }
+  let code = 'ko-KR', cont = false;
+  if (S.mode === 'ai') aiReset();
+  if (S.mode === 'tr') { cont = true; code = S.hearForeign ? langInfo()[1] : 'ko-KR'; }
+  if (S.mode === 'tp') cont = true;
+  N.startListening(code, cont);
+  setListening(true);
+}
+function stopMic() { if (N) N.stopListening(); setListening(false); }
+
+window.hudNative = ev => {
+  if (ev.kind === 'partial' || ev.kind === 'final') route(ev.kind, ev.text);
+  else if (ev.kind === 'state') {
+    if (ev.text === 'listening') setListening(true);
+    else { setListening(false); if (S.mode === 'ai') aiMaybeSend(); }
+  } else if (ev.kind === 'error') note(ev.text, 5000);
+};
+function route(kind, text) {
+  if (S.mode === 'ai') aiHear(kind, text);
+  else if (S.mode === 'tr') trHear(kind, text);
+  else tpHear(text);
+}
+
+/* ---------- Gemini ---------- */
+const API = 'https://generativelanguage.googleapis.com/v1beta/';
+class AiError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+
+async function pickModel() {
+  const r = await fetch(API + 'models?pageSize=200', {headers: {'x-goog-api-key': S.key}});
+  if (!r.ok) throw new AiError(r.status, '모델 목록을 받지 못했어요');
+  const j = await r.json();
+  const bad = /(image|tts|audio|live|embed|vision|exp|learnlm|robotics|computer)/;
+  const names = (j.models || [])
+    .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map(m => m.name.replace(/^models\//, ''))
+    .filter(n => n.includes('flash') && !bad.test(n));
+  const score = n => (n.includes('preview') ? 0 : 2) + (n.includes('lite') ? 0 : 1);
+  names.sort((a, b) => score(b) - score(a) || b.localeCompare(a, 'en', {numeric: true}));
+  if (!names.length) throw new AiError(404, '쓸 수 있는 Flash 모델이 없어요');
+  return names[0];
+}
+
+/* contents: [{role:'user'|'model', text}] */
+async function gem(contents, system, {onText, signal, retried = 0, noThink = true} = {}) {
+  if (!S.key) throw new AiError('nokey', '설정(⚙)에서 Gemini API 키를 넣어 주세요.');
+  const body = {
+    contents: contents.map(c => ({role: c.role, parts: [{text: c.text}]})),
+    systemInstruction: {parts: [{text: system}]},
+    generationConfig: noThink ? {maxOutputTokens: 1024, thinkingConfig: {thinkingBudget: 0}} : {maxOutputTokens: 2048}
+  };
+  const r = await fetch(API + 'models/' + encodeURIComponent(S.model || DEFAULT_MODEL) + ':streamGenerateContent?alt=sse', {
+    method: 'POST', signal,
+    headers: {'Content-Type': 'application/json', 'x-goog-api-key': S.key},
+    body: JSON.stringify(body)
+  });
+  if (!r.ok) {
+    let msg = ''; try { msg = (await r.json()).error.message || ''; } catch (e) {}
+    if (r.status === 400 && noThink && /think/i.test(msg)) return gem(contents, system, {onText, signal, retried, noThink: false});
+    if (r.status === 404 && !retried) {
+      S.model = await pickModel(); save(); note('모델을 ' + S.model + '(으)로 바꿨어요');
+      return gem(contents, system, {onText, signal, retried: 1, noThink});
+    }
+    if (r.status === 400 && /api key/i.test(msg)) throw new AiError('badkey', 'API 키가 올바르지 않아요. 설정에서 확인해 주세요.');
+    if (r.status === 403) throw new AiError('badkey', 'API 키에 권한이 없어요. 설정에서 확인해 주세요.');
+    if (r.status === 429) throw new AiError('rate', '요청이 많아요. 잠시 후 다시 시도해 주세요.');
+    throw new AiError(r.status, '답을 받지 못했어요 (' + r.status + ')');
+  }
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = '', text = '';
+  for (;;) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, {stream: true});
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line.startsWith('data:')) continue;
+      try {
+        const j = JSON.parse(line.slice(5));
+        const parts = (((j.candidates || [])[0] || {}).content || {}).parts || [];
+        for (const p of parts) if (p.text && !p.thought) text += p.text;
+        if (onText) onText(text);
+      } catch (e) {}
+    }
+  }
+  return text.trim();
+}
+
+/* ---------- AI 비서 ---------- */
+let heard = '', partial = '', sent = false, history = [], aiCtrl;
+function aiReset() { heard = ''; partial = ''; sent = false; $('#ai-q').textContent = ''; }
+function aiHear(kind, text) {
+  if (kind === 'partial') partial = text; else { heard += text + ' '; partial = ''; }
+  $('#ai-q').textContent = (heard + partial).trim();
+}
+function aiMaybeSend() {
+  const q = (heard + partial).trim();
+  if (q && !sent) { sent = true; aiSend(q); }
+}
+async function aiSend(q) {
+  $('#ai-q').textContent = q;
+  const a = $('#ai-a'), h = $('#ai-h');
+  if (aiCtrl) aiCtrl.abort();
+  aiCtrl = new AbortController();
+  a.textContent = '생각하는 중…'; h.textContent = '';
+  const sys = '너는 사용자가 쓰고 있는 AR 스마트 글라스의 음성 비서다. 답은 안경 화면에 자막처럼 표시된다. ' +
+    '한국어로 핵심만 2~3문장, 120자 안쪽으로 답해. 마크다운, 목록 기호, 이모지, 머리말은 쓰지 마. ' +
+    '현재 시각: ' + new Date().toLocaleString('ko-KR') + '.';
+  const msgs = history.slice(-6).concat([{role: 'user', text: q}]);
+  try {
+    const t = await gem(msgs, sys, {signal: aiCtrl.signal, onText: t => { a.textContent = t; }});
+    a.textContent = t || '(답이 비어 있어요)';
+    history.push({role: 'user', text: q}, {role: 'model', text: t});
+    h.textContent = '다시 물어보려면 마이크를 누르세요.';
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    a.textContent = e instanceof AiError ? e.message : '인터넷 연결을 확인해 주세요.';
+  }
+}
+$('#ask').addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.isComposing) return;
+  const q = e.target.value.trim(); if (!q) return;
+  e.target.value = ''; e.target.blur();
+  if (listening) stopMic();
+  aiReset(); sent = true; aiSend(q);
+});
+
+/* ---------- 번역 자막 ---------- */
+function trHear(kind, text) {
+  if (kind === 'partial') { $('#tr-live').textContent = text; return; }
+  $('#tr-live').textContent = '';
+  if (!text.trim()) return;
+  const list = $('#tr-list');
+  if (list.querySelector('.hint')) list.textContent = '';
+  const cap = document.createElement('div'); cap.className = 'cap';
+  const o = document.createElement('div'); o.className = 'o'; o.textContent = text;
+  const t = document.createElement('div'); t.className = 't'; t.textContent = '…';
+  cap.append(o, t); list.append(cap);
+  const caps = list.querySelectorAll('.cap');
+  caps.forEach((c, i) => c.classList.toggle('old', i < caps.length - 1));
+  for (let i = 0; i < caps.length - 3; i++) caps[i].remove();
+  trTranslate(text, t);
+}
+async function trTranslate(text, el) {
+  const L = S.lang;
+  const sys = '너는 동시통역기다. 입력이 한국어면 ' + L + '로, 그 밖의 언어면 자연스러운 한국어로 번역한다. ' +
+    '번역문 한 줄만 출력하고 따옴표, 설명, 원문은 붙이지 않는다.';
+  try {
+    const t = await gem([{role: 'user', text}], sys, {onText: t => { el.textContent = t; }});
+    el.textContent = t;
+  } catch (e) {
+    el.textContent = e instanceof AiError ? '(' + e.message + ')' : '(번역 실패)';
+  }
+}
+function renderLang() {
+  $('#lang').value = S.lang;
+  $('#hear').textContent = '듣기: ' + (S.hearForeign ? S.lang : '한국어');
+  $('#hear').setAttribute('aria-pressed', S.hearForeign);
+}
+$('#lang').innerHTML = LANGS.map(l => '<option value="' + l[0] + '">' + l[2] + '</option>').join('');
+$('#lang').addEventListener('change', e => { S.lang = e.target.value; save(); renderLang(); if (listening) { stopMic(); startMic(); } });
+$('#hear').addEventListener('click', () => { S.hearForeign = !S.hearForeign; save(); renderLang(); if (listening) { stopMic(); setTimeout(startMic, 200); } });
+$('#clr').addEventListener('click', () => { $('#tr-list').textContent = ''; $('#tr-live').textContent = ''; });
+
+/* ---------- 텔레프롬프터 ---------- */
+let words = [], norm = [], cur = 0, autoOn = false, raf = 0, lastT = 0;
+const nz = w => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+function tpRender() {
+  const box = $('#tp-text'); box.textContent = '';
+  words = S.script.split(/\s+/).filter(Boolean);
+  norm = words.map(nz);
+  const frag = document.createDocumentFragment();
+  words.forEach(w => { const s = document.createElement('span'); s.textContent = w + ' '; frag.append(s); });
+  box.append(frag);
+  cur = Math.min(cur, words.length); tpMark(false);
+}
+function tpMark(smooth = true) {
+  const spans = $('#tp-text').children;
+  for (let i = 0; i < spans.length; i++) { spans[i].classList.toggle('done', i < cur); spans[i].classList.toggle('cur', i === cur); }
+  const el = spans[Math.min(cur, spans.length - 1)];
+  if (!el || autoOn) return;
+  const box = $('#tp-box');
+  box.scrollTo({top: el.offsetTop - box.clientHeight * 0.35, behavior: smooth ? 'smooth' : 'auto'});
+}
+const same = (a, b) => a && b && (a === b || (a.length >= 2 && b.length >= 2 && (a.startsWith(b) || b.startsWith(a))));
+function tpHear(text) {
+  const sp = text.split(/\s+/).map(nz).filter(Boolean).slice(-3);
+  if (!sp.length) return;
+  const last = sp[sp.length - 1], prev = sp[sp.length - 2];
+  const end = Math.min(norm.length, cur + 30);
+  for (let i = Math.max(0, cur - 2); i < end; i++) {
+    if (!same(norm[i], last)) continue;
+    if (prev ? same(norm[i - 1], prev) || last.length >= 3 : last.length >= 2) {
+      if (i + 1 > cur) { cur = i + 1; tpMark(); }
+      return;
+    }
+  }
+}
+function tpAuto(on) {
+  autoOn = on; $('#tp-auto').setAttribute('aria-pressed', on);
+  cancelAnimationFrame(raf);
+  if (!on) return;
+  lastT = performance.now();
+  const box = $('#tp-box');
+  const step = t => {
+    box.scrollTop += (t - lastT) / 1000 * S.speed; lastT = t;
+    const mid = box.scrollTop + box.clientHeight * 0.35, spans = $('#tp-text').children;
+    while (cur < spans.length && spans[cur].offsetTop < mid) cur++;
+    for (let i = 0; i < spans.length; i++) spans[i].classList.toggle('done', i < cur);
+    raf = requestAnimationFrame(step);
+  };
+  raf = requestAnimationFrame(step);
+}
+$('#tp-auto').addEventListener('click', () => tpAuto(!autoOn));
+$('#tp-back').addEventListener('click', () => { cur = Math.max(0, cur - 8); tpMark(); });
+$('#tp-fwd').addEventListener('click', () => { cur = Math.min(words.length, cur + 8); tpMark(); });
+$('#tp-edit').addEventListener('click', () => {
+  tpAuto(false); if (listening) stopMic();
+  $('#tp-src').value = S.script; $('#tp-speed').value = S.speed;
+  $('#editor').classList.add('on');
+});
+$('#ed-cancel').addEventListener('click', () => $('#editor').classList.remove('on'));
+$('#ed-save').addEventListener('click', () => {
+  S.script = $('#tp-src').value.trim() || SAMPLE_SCRIPT; S.speed = +$('#tp-speed').value; save();
+  cur = 0; $('#editor').classList.remove('on'); tpRender(); $('#tp-box').scrollTop = 0;
+});
+
+/* ---------- 설정 ---------- */
+function openSettings() {
+  if (listening) stopMic();
+  $('#set-key').value = S.key; $('#set-model').value = S.model;
+  $('#ver').textContent = N ? 'v' + N.version() : '(웹)';
+  $('#settings').classList.add('on');
+}
+function closeSettings() {
+  S.key = $('#set-key').value.trim(); S.model = $('#set-model').value.trim() || DEFAULT_MODEL; save();
+  $('#settings').classList.remove('on');
+}
+$('#gear').addEventListener('click', openSettings);
+$('#set-close').addEventListener('click', closeSettings);
+$('#key-link').addEventListener('click', e => { if (N) { e.preventDefault(); N.openUrl(e.target.href); } });
+$('#set-test').addEventListener('click', async () => {
+  S.key = $('#set-key').value.trim(); S.model = $('#set-model').value.trim() || DEFAULT_MODEL; save();
+  const r = $('#set-test-r'); r.textContent = '확인 중…';
+  try {
+    const t = await gem([{role: 'user', text: '"연결됐어요"라고만 답해.'}], '짧게 답한다.');
+    $('#set-model').value = S.model;
+    r.textContent = '✓ ' + S.model + ': ' + t;
+  } catch (e) { r.textContent = e instanceof AiError ? e.message : '인터넷 연결을 확인해 주세요.'; }
+});
+window.hudBack = () => {
+  if ($('#settings').classList.contains('on')) { closeSettings(); return true; }
+  if ($('#editor').classList.contains('on')) { $('#editor').classList.remove('on'); return true; }
+  return false;
+};
+
+/* ---------- 업데이트 확인 (GitHub Releases) ---------- */
+const vnum = v => String(v || '0').replace(/^v/i, '').split(/[.-]/).map(x => parseInt(x, 10) || 0);
+const newer = (a, b) => { const x = vnum(a), y = vnum(b); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+let updUrl = '';
+async function checkUpdate(manual) {
+  const out = $('#set-upd-r');
+  if (manual) out.textContent = '확인 중…';
+  try {
+    const r = await fetch('https://api.github.com/repos/' + REPO + '/releases/latest', {headers: {Accept: 'application/vnd.github+json'}});
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    const mine = N ? N.version() : '0';
+    const apk = (j.assets || []).find(a => /\.apk$/i.test(a.name));
+    if (apk && newer(j.tag_name, mine)) {
+      updUrl = apk.browser_download_url;
+      $('#upd-t').textContent = '새 버전 ' + j.tag_name;
+      $('#upd').classList.add('on');
+      if (manual) out.textContent = '새 버전 ' + j.tag_name + '이 있어요. 위의 "업데이트"를 누르세요.';
+    } else if (manual) out.textContent = '최신 버전이에요 (v' + mine + ')';
+  } catch (e) {
+    if (manual) out.textContent = '확인하지 못했어요. 인터넷 연결을 확인해 주세요.';
+  }
+}
+$('#set-upd').addEventListener('click', () => checkUpdate(true));
+$('#upd-go').addEventListener('click', () => { if (updUrl && N) N.openUrl(updUrl); $('#upd').classList.remove('on'); });
+
+/* ---------- 조작 바 ---------- */
+document.querySelectorAll('[data-m]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.m)));
+$('#mic').addEventListener('click', () => {
+  if (listening) { stopMic(); if (S.mode === 'ai') aiMaybeSend(); }
+  else startMic();
+});
+$('#smaller').addEventListener('click', () => { S.fs = Math.max(0.7, +(S.fs - 0.1).toFixed(1)); applyLook(); save(); });
+$('#bigger').addEventListener('click', () => { S.fs = Math.min(2.2, +(S.fs + 0.1).toFixed(1)); applyLook(); save(); });
+$('#color').addEventListener('click', () => { S.color = (S.color + 1) % COLORS.length; applyLook(); save(); });
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input,textarea,select')) return;
+  if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); $('#mic').click(); }
+  else if (e.key === '1') setMode('ai'); else if (e.key === '2') setMode('tr'); else if (e.key === '3') setMode('tp');
+});
+
+let idleT;
+const wake = () => {
+  document.body.classList.remove('idle'); clearTimeout(idleT);
+  idleT = setTimeout(() => document.body.classList.add('idle'), 5000);
+};
+['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, wake));
+
+/* ---------- 시작 ---------- */
+applyLook(); tick(); setInterval(tick, 10000); wake(); renderLang();
+setMode(['ai', 'tr', 'tp'].includes(S.mode) ? S.mode : 'ai');
+if (!S.key) { $('#ai-a').textContent = '먼저 설정(⚙)에서 Gemini API 키를 넣어 주세요.'; }
+setTimeout(() => checkUpdate(false), 1500);
+}
+</script>
+</body>
+</html>
