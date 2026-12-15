@@ -58,7 +58,7 @@ body[data-mode=ai] #ask.only.ai{display:block}
 .sheet.on{display:flex}
 .sheet h2{margin:0;font-size:20px}
 .sheet textarea{flex:1;min-height:40vh;background:#0b0b0b;border:1px solid #333;border-radius:12px;padding:14px;font-size:17px;line-height:1.6;resize:none}
-.sheet input[type=text],.sheet input[type=password]{width:100%;min-height:44px;background:#0b0b0b;border:1px solid #333;border-radius:10px;padding:0 12px;font-size:16px}
+.sheet select,.sheet input[type=text],.sheet input[type=password]{width:100%;min-height:44px;background:#0b0b0b;border:1px solid #333;border-radius:10px;padding:0 12px;font-size:16px}
 .sheet label{display:grid;gap:6px;font-size:15px}
 .sheet .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .sheet button{min-height:44px;padding:0 18px;border-radius:22px;border:1px solid #444;background:#111;cursor:pointer}
@@ -134,10 +134,11 @@ body[data-mode=ai] #ask.only.ai{display:block}
       </label>
       <div class="muted">Google AI Studio에서 무료로 받을 수 있어요. 키는 이 폰에만 저장돼요.<br>
         <a href="https://aistudio.google.com/apikey" id="key-link">aistudio.google.com/apikey 열기</a></div>
-      <label>모델
-        <input id="set-model" type="text" spellcheck="false">
+      <label>AI 비서 모델
+        <select id="set-model"></select>
       </label>
-      <div class="muted">기본값을 그대로 두면 돼요. 모델이 없어지면 앱이 쓸 수 있는 Flash 모델을 자동으로 찾아요.</div>
+      <div class="row"><button id="set-list">모델 목록 새로고침</button><span id="set-model-now" class="muted"></span></div>
+      <div class="muted">"자동"을 고르면 구글이 새 모델을 낼 때마다 앱을 열 때 가장 최신 모델로 바뀌어요. Pro는 더 똑똑하지만 답이 느리고 무료 사용량이 적어요. 번역은 속도를 위해 항상 Flash를 써요.</div>
       <div class="row"><button id="set-test">연결 테스트</button><span id="set-test-r" class="muted"></span></div>
     </div>
     <div style="display:grid;gap:12px;align-content:start">
@@ -156,7 +157,9 @@ body[data-mode=ai] #ask.only.ai{display:block}
 {
 const $ = s => document.querySelector(s);
 const REPO = 'jejumoolay/xreal-hud';
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_MODEL = 'auto:flash';
+const AUTO = {'auto:flash': '최신 Flash 자동 (빠름 · 추천)', 'auto:pro': '최신 Pro 자동 (더 똑똑함 · 느림)'};
+const FALLBACK = {'auto:flash': 'gemini-2.5-flash', 'auto:pro': 'gemini-2.5-pro'};
 const COLORS = ['#39ff88', '#f2f2f2', '#ffe14d', '#5ee7ff'];
 const LANGS = [
   ['영어', 'en-US', '한↔영'], ['일본어', 'ja-JP', '한↔일'], ['중국어(간체)', 'zh-CN', '한↔중'],
@@ -166,6 +169,7 @@ const LANGS = [
 const SAMPLE_SCRIPT = '(예시 원고) 안녕하세요, 오늘 발표를 맡은 사람입니다. 오늘은 스마트 글라스로 일하는 방식이 어떻게 바뀌는지 이야기해 보겠습니다. 첫째, 화면을 보지 않고도 필요한 정보를 바로 볼 수 있습니다. 둘째, 외국어로 대화할 때 자막이 눈앞에 뜹니다. 셋째, 지금처럼 원고를 보면서도 청중과 눈을 맞출 수 있습니다. 감사합니다.';
 let S = {mode: 'ai', fs: 1, color: 0, lang: '영어', hearForeign: false, script: SAMPLE_SCRIPT, speed: 40, key: '', model: DEFAULT_MODEL};
 try { Object.assign(S, JSON.parse(localStorage.getItem('xhud') || '{}')); } catch (e) {}
+if (S.model === 'gemini-2.5-flash' || !S.model) S.model = DEFAULT_MODEL; // 예전 기본값은 자동으로 옮겨요
 const save = () => { try { localStorage.setItem('xhud', JSON.stringify(S)); } catch (e) {} };
 
 const N = window.Native || null;
@@ -234,40 +238,66 @@ function route(kind, text) {
 const API = 'https://generativelanguage.googleapis.com/v1beta/';
 class AiError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
 
-async function pickModel() {
-  const r = await fetch(API + 'models?pageSize=200', {headers: {'x-goog-api-key': S.key}});
+/* 모델 목록을 받아서 계열(flash/pro)별 가장 최신 모델을 골라요 */
+let modelList = null;
+const resolved = {};
+async function listModels(force) {
+  if (modelList && !force) return modelList;
+  if (!S.key) throw new AiError('nokey', '설정(⚙)에서 Gemini API 키를 넣어 주세요.');
+  const r = await fetch(API + 'models?pageSize=1000', {headers: {'x-goog-api-key': S.key}});
+  if (r.status === 400 || r.status === 403) throw new AiError('badkey', 'API 키가 올바르지 않아요. 설정에서 확인해 주세요.');
   if (!r.ok) throw new AiError(r.status, '모델 목록을 받지 못했어요');
   const j = await r.json();
-  const bad = /(image|tts|audio|live|embed|vision|exp|learnlm|robotics|computer)/;
-  const names = (j.models || [])
+  const bad = /(image|tts|audio|live|embed|vision|exp|learnlm|robotics|computer|nano|banana|veo|imagen|gemma)/;
+  modelList = (j.models || [])
     .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
     .map(m => m.name.replace(/^models\//, ''))
-    .filter(n => n.includes('flash') && !bad.test(n));
-  const score = n => (n.includes('preview') ? 0 : 2) + (n.includes('lite') ? 0 : 1);
-  names.sort((a, b) => score(b) - score(a) || b.localeCompare(a, 'en', {numeric: true}));
-  if (!names.length) throw new AiError(404, '쓸 수 있는 Flash 모델이 없어요');
-  return names[0];
+    .filter(n => n.startsWith('gemini') && !bad.test(n))
+    .sort((a, b) => b.localeCompare(a, 'en', {numeric: true}));
+  return modelList;
+}
+const gver = n => { const m = n.match(/gemini-(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
+function newest(names, fam) {
+  const c = names.filter(n => !/latest/.test(n) && (fam === 'pro' ? /-pro\b/.test(n) : /-flash\b/.test(n) && !/lite/.test(n)));
+  c.sort((a, b) => gver(b) - gver(a) || a.includes('preview') - b.includes('preview') || a.length - b.length);
+  return c[0];
+}
+async function modelFor(choice) {
+  if (!choice.startsWith('auto:')) return choice;
+  if (resolved[choice]) return resolved[choice];
+  try {
+    const m = newest(await listModels(), choice.slice(5));
+    if (m) { resolved[choice] = m; S.res = Object.assign({}, S.res, {[choice]: m}); save(); return m; }
+  } catch (e) { if (e.code === 'badkey' || e.code === 'nokey') throw e; }
+  return (S.res && S.res[choice]) || FALLBACK[choice] || FALLBACK['auto:flash'];
 }
 
 /* contents: [{role:'user'|'model', text}] */
-async function gem(contents, system, {onText, signal, retried = 0, noThink = true} = {}) {
+async function gem(contents, system, {onText, signal, choice = S.model, retried = 0, noThink} = {}) {
   if (!S.key) throw new AiError('nokey', '설정(⚙)에서 Gemini API 키를 넣어 주세요.');
+  const model = await modelFor(choice);
+  if (noThink === undefined) noThink = !/pro/.test(model);   // Flash는 생각 단계를 꺼서 빠르게 답해요
   const body = {
     contents: contents.map(c => ({role: c.role, parts: [{text: c.text}]})),
     systemInstruction: {parts: [{text: system}]},
-    generationConfig: noThink ? {maxOutputTokens: 1024, thinkingConfig: {thinkingBudget: 0}} : {maxOutputTokens: 2048}
+    generationConfig: noThink ? {maxOutputTokens: 1024, thinkingConfig: {thinkingBudget: 0}} : {maxOutputTokens: 4096}
   };
-  const r = await fetch(API + 'models/' + encodeURIComponent(S.model || DEFAULT_MODEL) + ':streamGenerateContent?alt=sse', {
+  const r = await fetch(API + 'models/' + encodeURIComponent(model) + ':streamGenerateContent?alt=sse', {
     method: 'POST', signal,
     headers: {'Content-Type': 'application/json', 'x-goog-api-key': S.key},
     body: JSON.stringify(body)
   });
   if (!r.ok) {
     let msg = ''; try { msg = (await r.json()).error.message || ''; } catch (e) {}
-    if (r.status === 400 && noThink && /think/i.test(msg)) return gem(contents, system, {onText, signal, retried, noThink: false});
+    if (r.status === 400 && noThink && /think/i.test(msg)) return gem(contents, system, {onText, signal, choice, retried, noThink: false});
     if (r.status === 404 && !retried) {
-      S.model = await pickModel(); save(); note('모델을 ' + S.model + '(으)로 바꿨어요');
-      return gem(contents, system, {onText, signal, retried: 1, noThink});
+      // 모델이 없어졌어요: 목록을 새로 받아서 최신 모델로 다시 시도해요
+      modelList = null; delete resolved[choice];
+      if (S.res) delete S.res[choice];
+      const next = choice.startsWith('auto:') ? choice : 'auto:flash';
+      if (next !== choice && choice === S.model) { S.model = next; note(model + ' 모델이 없어서 최신 Flash 자동으로 바꿨어요'); }
+      save();
+      return gem(contents, system, {onText, signal, choice: next, retried: 1});
     }
     if (r.status === 400 && /api key/i.test(msg)) throw new AiError('badkey', 'API 키가 올바르지 않아요. 설정에서 확인해 주세요.');
     if (r.status === 403) throw new AiError('badkey', 'API 키에 권한이 없어요. 설정에서 확인해 주세요.');
@@ -355,7 +385,8 @@ async function trTranslate(text, el) {
   const sys = '너는 동시통역기다. 입력이 한국어면 ' + L + '로, 그 밖의 언어면 자연스러운 한국어로 번역한다. ' +
     '번역문 한 줄만 출력하고 따옴표, 설명, 원문은 붙이지 않는다.';
   try {
-    const t = await gem([{role: 'user', text}], sys, {onText: t => { el.textContent = t; }});
+    const fast = S.model === 'auto:flash' || (/flash/.test(S.model) && !S.model.startsWith('auto:')) ? S.model : 'auto:flash';
+    const t = await gem([{role: 'user', text}], sys, {choice: fast, onText: t => { el.textContent = t; }});
     el.textContent = t;
   } catch (e) {
     el.textContent = e instanceof AiError ? '(' + e.message + ')' : '(번역 실패)';
@@ -437,24 +468,61 @@ $('#ed-save').addEventListener('click', () => {
 /* ---------- 설정 ---------- */
 function openSettings() {
   if (listening) stopMic();
-  $('#set-key').value = S.key; $('#set-model').value = S.model;
+  $('#set-key').value = S.key; fillModels(); if (S.key) loadModels(false);
   $('#ver').textContent = N ? 'v' + N.version() : '(웹)';
   $('#settings').classList.add('on');
 }
 function closeSettings() {
-  S.key = $('#set-key').value.trim(); S.model = $('#set-model').value.trim() || DEFAULT_MODEL; save();
+  readSettings();
   $('#settings').classList.remove('on');
 }
+function readSettings() {
+  const k = $('#set-key').value.trim();
+  if (k !== S.key) { modelList = null; Object.keys(resolved).forEach(x => delete resolved[x]); }
+  S.key = k; S.model = $('#set-model').value || DEFAULT_MODEL; save();
+}
+function fillModels() {
+  const sel = $('#set-model'); sel.textContent = '';
+  const add = (parent, v, label) => { const o = document.createElement('option'); o.value = v; o.textContent = label; parent.append(o); };
+  Object.keys(AUTO).forEach(k => add(sel, k, AUTO[k]));
+  const names = (modelList || []).slice();
+  if (!S.model.startsWith('auto:') && !names.includes(S.model)) names.unshift(S.model);
+  if (names.length) {
+    const g = document.createElement('optgroup'); g.label = '직접 선택';
+    names.forEach(n => add(g, n, n)); sel.append(g);
+  }
+  sel.value = S.model;
+  showNow();
+}
+async function showNow() {
+  const el = $('#set-model-now');
+  if (!S.model.startsWith('auto:')) { el.textContent = ''; return; }
+  const m = resolved[S.model] || (S.res && S.res[S.model]);
+  el.textContent = m ? '지금: ' + m : '';
+}
+async function loadModels(force) {
+  const el = $('#set-model-now');
+  if (force) { readSettings(); el.textContent = '불러오는 중…'; }
+  try {
+    await listModels(force);
+    if (force) Object.keys(resolved).forEach(x => delete resolved[x]);
+    await modelFor(S.model);
+    fillModels();
+  } catch (e) { if (force) el.textContent = e instanceof AiError ? e.message : '인터넷 연결을 확인해 주세요.'; }
+}
+$('#set-list').addEventListener('click', () => loadModels(true));
+$('#set-model').addEventListener('change', () => { S.model = $('#set-model').value; save(); showNow(); if (S.key) modelFor(S.model).then(showNow).catch(() => {}); });
 $('#gear').addEventListener('click', openSettings);
 $('#set-close').addEventListener('click', closeSettings);
 $('#key-link').addEventListener('click', e => { if (N) { e.preventDefault(); N.openUrl(e.target.href); } });
 $('#set-test').addEventListener('click', async () => {
-  S.key = $('#set-key').value.trim(); S.model = $('#set-model').value.trim() || DEFAULT_MODEL; save();
+  readSettings();
   const r = $('#set-test-r'); r.textContent = '확인 중…';
   try {
     const t = await gem([{role: 'user', text: '"연결됐어요"라고만 답해.'}], '짧게 답한다.');
-    $('#set-model').value = S.model;
-    r.textContent = '✓ ' + S.model + ': ' + t;
+    const used = await modelFor(S.model);
+    showNow();
+    r.textContent = '✓ ' + used + ': ' + t;
   } catch (e) { r.textContent = e instanceof AiError ? e.message : '인터넷 연결을 확인해 주세요.'; }
 });
 window.hudBack = () => {
