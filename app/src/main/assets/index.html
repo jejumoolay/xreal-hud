@@ -42,6 +42,11 @@ body.idle .bar{opacity:.12}
 .bar button,.bar select{min-height:44px;min-width:44px;padding:0 12px;background:#0b0b0b;border:1px solid rgba(255,255,255,.22);border-radius:22px;cursor:pointer;color:#e8e8e8}
 .bar button[aria-pressed=true]{border-color:var(--hud);color:var(--hud)}
 .bar .sep{flex:1}
+.spd{align-items:center;border:1px solid rgba(255,255,255,.22);border-radius:22px;background:#0b0b0b}
+.bar .spd button{border:0;background:none;font-size:20px;min-width:44px;padding:0}
+#tp-lv{color:#e8e8e8;font-size:14px;white-space:nowrap}
+#tp-lv::before{content:"속도 "}
+@media(max-width:1000px){.bar{gap:5px}.bar button,.bar select{padding:0 8px;min-width:40px}#mic{min-width:56px}.bar .spd button{min-width:38px}}
 #mic{min-width:64px;font-weight:700;border-color:var(--hud);color:var(--hud)}
 #mic.on{background:var(--hud);color:#000}
 #ask{flex:1 1 200px;min-height:44px;padding:0 16px;font-size:16px;background:#0b0b0b;border:1px solid rgba(255,255,255,.22);border-radius:22px;color:#e8e8e8;user-select:text}
@@ -105,6 +110,7 @@ body[data-mode=ai] #ask.only.ai{display:block}
     <button id="tp-back" class="only tp" aria-label="뒤로">◀</button>
     <button id="tp-fwd" class="only tp" aria-label="앞으로">▶</button>
     <button id="tp-auto" class="only tp" aria-pressed="false">자동</button>
+    <span class="only tp spd"><button id="tp-slow" aria-label="느리게">−</button><span id="tp-lv" aria-label="스크롤 속도"></span><button id="tp-fast" aria-label="빠르게">+</button></span>
     <button id="tp-edit" class="only tp">원고</button>
     <span class="sep"></span>
     <button id="smaller" aria-label="글자 작게">A−</button>
@@ -118,7 +124,7 @@ body[data-mode=ai] #ask.only.ai{display:block}
   <div class="row"><h2>발표 원고</h2><small>붙여넣거나 직접 쓰세요. 이 폰에만 저장돼요.</small></div>
   <textarea id="tp-src"></textarea>
   <div class="row">
-    <label style="display:flex;align-items:center;gap:8px">자동 스크롤 속도 <input id="tp-speed" type="range" min="10" max="120" value="40"></label>
+    <label style="display:flex;align-items:center;gap:8px">자동 스크롤 속도 <input id="tp-speed" type="range" min="1" max="20" step="1" value="4"> <span id="tp-speed-v"></span></label>
     <span style="flex:1"></span>
     <button id="ed-cancel">취소</button>
     <button id="ed-save" class="pri">저장하고 시작</button>
@@ -146,7 +152,7 @@ body[data-mode=ai] #ask.only.ai{display:block}
       <div><b>버전</b> <span id="ver"></span></div>
       <div class="row"><button id="set-upd">업데이트 확인</button><span id="set-upd-r" class="muted"></span></div>
       <div class="muted">새 버전은 GitHub에 올라오면 앱을 열 때 알려줘요. "업데이트"를 누르면 브라우저에서 APK가 내려받아지고, 열어서 설치하면 돼요.</div>
-      <div class="muted">아래 버튼 줄은 5초 동안 손대지 않으면 흐려지고, 화면을 누르면 다시 보여요. 블루투스 키보드나 리모컨이 있으면 스페이스=마이크, 1·2·3=모드 전환이에요.</div>
+      <div class="muted">아래 버튼 줄은 5초 동안 손대지 않으면 흐려지고, 화면을 누르면 다시 보여요. 블루투스 키보드나 리모컨이 있으면 스페이스=마이크, 1·2·3=모드 전환, 프롬프터에서 ↑↓=속도, ←→=앞뒤로, A=자동 스크롤이에요.</div>
     </div>
   </div>
 </div>
@@ -480,25 +486,36 @@ function tpAuto(on) {
   lastT = performance.now();
   const box = $('#tp-box');
   const step = t => {
-    box.scrollTop += (t - lastT) / 1000 * S.speed; lastT = t;
+    box.scrollTop += (t - lastT) / 1000 * S.speed * S.fs; lastT = t;   // 글자가 커져도 읽는 속도는 같게
     const mid = box.scrollTop + box.clientHeight * 0.35, spans = $('#tp-text').children;
     while (cur < spans.length && spans[cur].offsetTop < mid) cur++;
-    for (let i = 0; i < spans.length; i++) spans[i].classList.toggle('done', i < cur);
+    for (let i = 0; i < spans.length; i++) { spans[i].classList.toggle('done', i < cur); spans[i].classList.toggle('cur', i === cur); }
     raf = requestAnimationFrame(step);
   };
   raf = requestAnimationFrame(step);
 }
 $('#tp-auto').addEventListener('click', () => tpAuto(!autoOn));
+/* 속도: 1~20단계, 1단계 = 초당 10px */
+const lvl = () => Math.max(1, Math.min(20, Math.round(S.speed / 10)));
+function setSpeed(level, show) {
+  S.speed = Math.max(1, Math.min(20, level)) * 10; save();
+  $('#tp-lv').textContent = lvl();
+  if (show) note('스크롤 속도 ' + lvl() + ' / 20' + (autoOn ? '' : ' — "자동"을 누르면 이 속도로 넘어가요'), 1800);
+}
+$('#tp-slow').addEventListener('click', () => setSpeed(lvl() - 1, true));
+$('#tp-fast').addEventListener('click', () => setSpeed(lvl() + 1, true));
+$('#tp-speed').addEventListener('input', e => { $('#tp-speed-v').textContent = e.target.value + ' / 20'; });
+setSpeed(lvl(), false);
 $('#tp-back').addEventListener('click', () => { cur = Math.max(0, cur - 8); tpMark(); });
 $('#tp-fwd').addEventListener('click', () => { cur = Math.min(words.length, cur + 8); tpMark(); });
 $('#tp-edit').addEventListener('click', () => {
   tpAuto(false); if (listening) stopMic();
-  $('#tp-src').value = S.script; $('#tp-speed').value = S.speed;
+  $('#tp-src').value = S.script; $('#tp-speed').value = lvl(); $('#tp-speed-v').textContent = lvl() + ' / 20';
   $('#editor').classList.add('on');
 });
 $('#ed-cancel').addEventListener('click', () => $('#editor').classList.remove('on'));
 $('#ed-save').addEventListener('click', () => {
-  S.script = $('#tp-src').value.trim() || SAMPLE_SCRIPT; S.speed = +$('#tp-speed').value; save();
+  S.script = $('#tp-src').value.trim() || SAMPLE_SCRIPT; setSpeed(+$('#tp-speed').value, false);
   cur = 0; $('#editor').classList.remove('on'); tpRender(); $('#tp-box').scrollTop = 0;
 });
 
@@ -608,6 +625,11 @@ $('#color').addEventListener('click', () => { S.color = (S.color + 1) % COLORS.l
 document.addEventListener('keydown', e => {
   if (e.target.matches('input,textarea,select')) return;
   if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); $('#mic').click(); }
+  else if (S.mode === 'tp' && (e.key === 'ArrowUp' || e.key === '+' || e.key === '=')) { e.preventDefault(); setSpeed(lvl() + 1, true); }
+  else if (S.mode === 'tp' && (e.key === 'ArrowDown' || e.key === '-')) { e.preventDefault(); setSpeed(lvl() - 1, true); }
+  else if (S.mode === 'tp' && e.key === 'ArrowLeft') $('#tp-back').click();
+  else if (S.mode === 'tp' && e.key === 'ArrowRight') $('#tp-fwd').click();
+  else if (S.mode === 'tp' && e.key.toLowerCase() === 'a') $('#tp-auto').click();
   else if (e.key === '1') setMode('ai'); else if (e.key === '2') setMode('tr'); else if (e.key === '3') setMode('tp');
 });
 
