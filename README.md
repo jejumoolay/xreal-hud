@@ -30,17 +30,8 @@ XREAL Air 2 같은 영상 출력형 글라스를 로키드 AI 글라스처럼 �
 
 ## 새 버전 내보내기 (개발자용)
 
-`v`로 시작하는 태그를 올리면 GitHub Actions가 APK를 빌드해서 Release에 올려요.
-
-```bash
-git tag v1.0.1
-```
-
-```bash
-git push origin v1.0.1
-```
-
-또는 GitHub의 **Actions → Build & Release APK → Run workflow**에서 버전을 입력해도 돼요.
+`version.txt`의 버전(예: `1.0.1`)을 올려서 `main`에 푸시하면, GitHub Actions가 APK를 빌드해서 `v1.0.1` Release에 올려요.
+이미 같은 버전의 Release가 있으면 아무것도 하지 않아요. **Actions → Build & Release APK → Run workflow**로 직접 돌릴 수도 있어요.
 
 ### 서명 키
 
