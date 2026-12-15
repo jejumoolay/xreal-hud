@@ -238,10 +238,9 @@ function route(kind, text) {
 /* ---------- Gemini ---------- */
 const API = 'https://generativelanguage.googleapis.com/v1beta/';
 class AiError extends Error { constructor(code, msg, detail) { super(msg); this.code = code; this.detail = detail || ''; } }
-/* 무료 사용량이 막힌 모델은 12시간 동안 건너뛰어요 */
-const BLOCK_MS = 12 * 3600 * 1000;
-const isBlocked = m => S.blocked && S.blocked[m] && Date.now() - S.blocked[m] < BLOCK_MS;
-function block(m) { S.blocked = Object.assign({}, S.blocked, {[m]: Date.now()}); save(); }
+/* 쓸 수 없는 모델은 잠시 건너뛰어요: 사용량이 막히면 12시간, 일시 과부하면 10분 */
+const isBlocked = m => S.blk && S.blk[m] > Date.now();
+function block(m, ms) { S.blk = Object.assign({}, S.blk, {[m]: Date.now() + ms}); save(); }
 
 /* 모델 목록을 받아서 계열(flash/pro)별 가장 최신 모델을 골라요 */
 let modelList = null;
@@ -317,7 +316,7 @@ async function gem(contents, system, {onText, signal, choice = S.model, retried 
       const perMinute = /per ?minute|PerMinute/i.test(msg) && !/limit: ?0\b/.test(msg);
       if (!perMinute && hops < 4) {
         // 이 모델의 무료 사용량이 없거나(한도 0) 오늘 한도를 다 썼어요: 다른 모델로 바로 다시 시도해요
-        block(model); delete resolved[choice];
+        block(model, 12 * 3600 * 1000); delete resolved[choice];
         const next = choice.startsWith('auto:') ? choice : 'auto:flash';
         const m2 = await modelFor(next);
         if (m2 && m2 !== model && !isBlocked(m2)) {
@@ -329,6 +328,17 @@ async function gem(contents, system, {onText, signal, choice = S.model, retried 
         ? '1분 사용 한도를 넘었어요. ' + (wait ? Math.ceil(+wait) + '초 뒤' : '잠시 후') + ' 다시 시도해 주세요.'
         : '이 API 키로 쓸 수 있는 무료 사용량이 없어요. 아래 Google 메시지를 확인해 주세요.', msg);
     }
+    if ((r.status === 503 || r.status === 500 || r.status === 504) && hops < 4) {
+      // 모델이 일시적으로 붐벼요: 10분 동안 다음 모델을 써요
+      block(model, 10 * 60 * 1000); delete resolved[choice];
+      const next = choice.startsWith('auto:') ? choice : 'auto:flash';
+      const m2 = await modelFor(next);
+      if (m2 && m2 !== model && !isBlocked(m2)) {
+        note(model + '이(가) 붐벼서 잠시 ' + m2 + '(으)로 답해요', 4000);
+        return gem(contents, system, {onText, signal, choice: next, retried, hops: hops + 1});
+      }
+    }
+    if (r.status === 503) throw new AiError(503, 'Google 서버가 붐벼요. 잠시 후 다시 시도해 주세요.', msg);
     throw new AiError(r.status, '답을 받지 못했어요 (' + r.status + ')', msg);
   }
   const reader = r.body.getReader(), dec = new TextDecoder();
